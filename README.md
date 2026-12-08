@@ -1,4 +1,4 @@
-# Trout maternal-choline RNA-seq practice pipeline (Kamiak)
+# Trout maternal-choline RNA-seq practice pipeline
 
 A step-by-step RNA-seq pipeline that goes from raw sequencing reads to a list of
 genes that differ between two groups of fish. It runs on **Kamiak** computing
