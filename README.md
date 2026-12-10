@@ -12,7 +12,7 @@ SRA download → fastp (clean reads) → kallisto (count reads) → tximport (ge
 
 ## Purpose
 
-**Question:Does a stressor experienced by a rainbow trout mother change gene expression in her offspring?
+Question:Does a stressor experienced by a rainbow trout mother change gene expression in her offspring?
 
 This code was built and tested on a published dataset before using it on my own
 maternal-stressor experiment. The practice dataset compares offspring from mothers
