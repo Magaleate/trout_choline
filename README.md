@@ -5,7 +5,7 @@ genes that differ between two groups of fish. It runs on **Kamiak** computing
 cluster using **Slurm** job scripts.
 
 ```
-SRA download → fastp (clean reads) → kallisto (count reads) → tximport (genes) → DESeq2 (compare groups)
+SRA download → fastp (clean reads) → kallisto (count reads) → tximport (genes) → DESeq2 (compare groups) → volcano / MA plots
 ```
 
 ---
@@ -189,65 +189,148 @@ Also open a few fastp reports (`~/trout_choline/qc/*.html`) and check that most 
 passed filtering and that ≥ 80% of bases are Q30 or higher.
 
 ### Step 4: Compare the groups (differential expression)
-
+ 
 ```bash
 cd ~/trout_choline
 sbatch 02_deseq2.slurm
-cat logs/trout_deseq2.o*      # prints the number of significant genes
+cat logs/trout_deseq2.o*      # prints the number of significant genes and DEGs
 ```
-
+ 
 `02_deseq2.slurm` loads R and runs `02_deseq2.R`, which:
-
+ 
 1. Reads `samples.csv` (and `samples_extra.csv` if it exists); Medium is the control group
-2. Adds up transcript counts into one count per gene (tximport + `tx2gene.tsv`)
+2. Reads each sample's kallisto output (`quant/SRR.../abundance.tsv`) and adds up transcript
+   counts into one count per gene (tximport + `tx2gene.tsv`). The result, **`txi`**, is the
+   gene × sample matrix that DESeq2 uses to find DE genes (saved as `results/gene_counts.csv`)
 3. Uses the design `~ family + diet` if family info exists, otherwise `~ diet`
 4. Removes very low-count genes (keeps genes with ≥ 10 reads in ≥ 3 samples)
 5. Tests every gene for a Low vs Medium difference (DESeq2)
-6. Saves the plots and results table (see **Output**)
+6. Shrinks the fold changes (`lfcShrink`, `type = "ashr"`). This pulls noisy fold changes
+   (mostly low-count genes) toward 0 so they don't look like big changes. It does not remove
+   any genes and does not change `padj`
+7. Saves the plots and results table (see **Output**)
+ 
+A gene is called a **DEG** if `padj < 0.05` **and** its shrunk fold change is at least 2-fold
+up or down (|`log2FoldChange_shrunk`| ≥ 1). The log prints both numbers.
 
-### Step 5 (optional): Explore the results
-
+### Step 5: Make volcano and MA plots
+ 
+```bash
+cd ~/trout_choline
+idev --account=shartau --partition=cas -t 30 -c 1 --mem=4G   # wait for "Nodes ... are ready"
+module use /data/lab/wisecaver/comp_toolkit/apps/modulefiles/
+module load conda-env/deg.r45-py3.14.6
+Rscript 03_plot_DE.R          # prints how many genes are Up / Down in Low
+exit
+```
+ 
+`03_plot_DE.R` reads `results/DE_Low_vs_Medium.csv` and makes a volcano plot and a labeled
+MA plot, both using the **shrunk** fold change. DEGs (`padj < 0.05` and |shrunk log2FC| ≥ 1)
+are red (Up = higher in Low) or blue (Down = lower in Low), everything else is grey (NS), and
+the top 10 DEGs are labeled. The cutoffs and number of labels can be changed at the top of
+the script (`padj_cut`, `lfc_cut`, `n_label`).
+ 
+### Step 6 (optional): Explore the results
+ 
 Open a R Studio server with the `deg.r45` R kernel and run `pca_explore.R` one section
 at a time. It loads `results/dds.rds`, so nothing has to be rerun. It makes:
-
+ 
 - PCA plots colored by diet, family, or mapping rate (any PC vs any PC)
 - A scree plot (how much variation each PC explains)
 - The top genes driving PC1
 - A sample-to-sample distance heatmap
-
+ 
 To check one gene across all fish:
-
+ 
 ```r
 plotCounts(dds, gene = "ENSOMYG00000065015.1", intgroup = c("family", "diet"))
 ```
-
+ 
 Unnamed genes can be identified on [Ensembl](https://www.ensembl.org) (Orthologues page)
 or with [BLASTp](https://blast.ncbi.nlm.nih.gov) against UniProtKB/Swiss-Prot.
-
+ 
 ---
-
+ 
 ## Output
-
+ 
 ### Final results (`~/trout_choline/results/`)
-
-| File | What it is |
-| --- | --- |
-| `DE_Low_vs_Medium.csv` | **The main result.** Every gene with its fold change, p-value and adjusted p-value (`padj`), sorted from most to least significant. Genes with `padj < 0.05` are significant. |
-| `MA_Low_vs_Medium.pdf` | Plot of every gene: expression level (x) vs fold change (y); significant genes in blue |
-| `PCA_diet.pdf` | Plot of how similar the samples are overall, colored by diet |
-| `dds.rds` | Saved DESeq2 object; load in R with `readRDS()` to make more plots without rerunning |
-
+ 
+| File | What it is | Made by |
+| --- | --- | --- |
+| `DE_Low_vs_Medium.csv` | **The main result.** Every gene with its fold change (raw and shrunk), p-value and adjusted p-value (`padj`), sorted from most to least significant. DEGs: `padj < 0.05` and \|`log2FoldChange_shrunk`\| ≥ 1. | `02_deseq2.R` (Step 4) |
+| `gene_counts.csv` | Gene × sample count matrix (`txi$counts`) that DESeq2 starts from | `02_deseq2.R` (Step 4) |
+| `PCA_diet.pdf` | Plot of how similar the samples are overall, colored by diet | `02_deseq2.R` (Step 4) |
+| `MA_Low_vs_Medium.pdf` | Quick plot of every gene: expression level (x) vs raw fold change (y); `padj < 0.05` genes in blue | `02_deseq2.R` (Step 4) |
+| `dds.rds` | Saved DESeq2 object; load in R with `readRDS()` to make more plots without rerunning | `02_deseq2.R` (Step 4) |
+| `Volcano_Low_vs_Medium.pdf` | Shrunk fold change (x) vs significance (y); Up / Down / NS colors, top DEGs labeled | `03_plot_DE.R` (Step 5) |
+| `MA_labeled_Low_vs_Medium.pdf` | Expression level (x) vs shrunk fold change (y); Up / Down / NS colors, top DEGs labeled | `03_plot_DE.R` (Step 5) |
+ 
+### How the outputs are made
+ 
+Each output is written by a few lines in `02_deseq2.R` or `03_plot_DE.R`.
+These are the lines to change if you want a different file name, cutoff or plot size.
+ 
+**Gene count matrix** (`02_deseq2.R`). kallisto's per-transcript counts are added up per gene;
+`txi$counts` is what DESeq2 tests:
+ 
+```r
+txi <- tximport(files, type = "kallisto", tx2gene = tx2gene[, 1:2])
+write.csv(txi$counts, "results/gene_counts.csv")
+dds <- DESeqDataSetFromTximport(txi, colData = samples, design = design)   # txi -> DESeq2
+```
+ 
+**PCA plot** (`02_deseq2.R`). Counts are variance-stabilized (`vst`) first, then plotted:
+ 
+```r
+vsd <- vst(dds, blind = TRUE)
+pc  <- plotPCA(vsd, intgroup = "diet", returnData = TRUE)
+ggsave("results/PCA_diet.pdf", p, width = 6, height = 5)
+```
+ 
+**DE table and quick MA plot** (`02_deseq2.R`, inside `save_res()`). Runs once for every diet
+level that is not Medium, so a new group (for example `High`) gets its own files automatically:
+ 
+```r
+res <- results(dds, contrast = c("diet", level, "Medium"), alpha = 0.05)   # Low vs Medium
+shr <- lfcShrink(dds, contrast = c("diet", level, "Medium"), res = res,
+                 type = "ashr", quiet = TRUE)                              # shrunk fold changes
+df$log2FoldChange_shrunk <- shr$log2FoldChange                             # add as a new column
+df  <- merge(df, symbols, by = "gene", all.x = TRUE)                       # add gene names
+df  <- df[order(df$padj), ]                                                # most significant first
+write.csv(df, paste0("results/DE_", level, "_vs_Medium.csv"), row.names = FALSE)
+plotMA(res, ylim = c(-4, 4))                                               # -> MA_<level>_vs_Medium.pdf
+```
+ 
+**Saved object** (`02_deseq2.R`): `saveRDS(dds, "results/dds.rds")`
+ 
+**Volcano and labeled MA plots** (`03_plot_DE.R`). Reads every `results/DE_*_vs_Medium.csv`
+and colors each gene by the DEG rule:
+ 
+```r
+padj_cut <- 0.05    # significance cutoff
+lfc_cut  <- 1       # fold change cutoff: 1 = at least doubled / halved
+n_label  <- 10      # how many top genes to label
+...
+df$lfc <- df$log2FoldChange_shrunk
+df$status[df$padj < padj_cut & df$lfc >=  lfc_cut] <- "Up"
+df$status[df$padj < padj_cut & df$lfc <= -lfc_cut] <- "Down"
+...
+ggsave(paste0("results/Volcano_", level, "_vs_Medium.pdf"), v, width = 7, height = 5)
+ggsave(paste0("results/MA_labeled_", level, "_vs_Medium.pdf"), m, width = 7, height = 5)
+```
+ 
 **Reading `DE_Low_vs_Medium.csv`:**
-
+ 
 | Column | Meaning |
 | --- | --- |
 | `gene` / `symbol` | Ensembl gene ID / gene name (blank if the gene has no name yet) |
 | `baseMean` | Average expression across all samples |
-| `log2FoldChange` | Change in Low vs Medium: positive = higher in Low, negative = lower in Low (1 = doubled) |
+| `log2FoldChange` | Raw change in Low vs Medium: positive = higher in Low, negative = lower in Low (1 = doubled) |
+| `log2FoldChange_shrunk` | Same, after shrinkage (ashr); use this one for plots, ranking and the DEG cutoff |
 | `padj` | Significance after correcting for testing thousands of genes; use this one |
-
+ 
 ### Intermediate files
-
+ 
 | Location | Files | Kept? |
 | --- | --- | --- |
 | `~/trout_choline/ref/` | `trout.idx`, `tx2gene.tsv`, transcriptome FASTA | Yes |
@@ -256,9 +339,9 @@ or with [BLASTp](https://blast.ncbi.nlm.nih.gov) against UniProtKB/Swiss-Prot.
 | `~/trout_choline/logs/` | Logs for the index and DESeq2 jobs | Yes |
 | Scratch folder | `SRR..._1.fastq.gz`, `SRR..._2.fastq.gz` (raw reads), per-sample job logs | Until scratch expires |
 | Scratch folder | `.sra` downloads, trimmed reads | No, deleted automatically |
-
+ 
 ---
-
+ 
 ## References
 
 - Freij KW, Cleveland BM, Biga PR. 2024. Maternal dietary choline levels cause transcriptome shifts due to genotype-by-diet interactions in rainbow trout (*Oncorhynchus mykiss*). *Comp Biochem Physiol D* 49:101193.
